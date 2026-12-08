@@ -88,74 +88,35 @@ abstract class PaperProvisionTask : DefaultTask() {
             }
         }
 
-        // Ensure online-mode=false and connection-throttle=0 in server.properties
+        // Properties the bots and the runner depend on, set over whatever the server wrote:
+        // - online-mode=false: offline bots log in without a Microsoft account
+        // - connection-throttle=0: bots reconnect faster than the default throttle allows
+        // - spawn-protection=0: tests can damage players and blocks near spawn
+        // - white-list=false: from 26.3 the whitelist defaults to on, which kicks every bot
+        // - RCON enabled: the runner sends console commands over it
+        val forcedProperties = linkedMapOf(
+            "online-mode" to "false",
+            "connection-throttle" to "0",
+            "server-port" to port.get().toString(),
+            "spawn-protection" to "0",
+            "white-list" to "false",
+            "enable-rcon" to "true",
+            "rcon.port" to rconPort.get().toString(),
+            "rcon.password" to rconPassword.get(),
+        )
         val serverProperties = File(runDirectory, "server.properties")
-        if (serverProperties.exists()) {
-            var lines = Files.readAllLines(serverProperties.toPath()).toMutableList()
-
-            val hasOnlineMode = lines.any { it.trim().startsWith("online-mode=") }
-            if (hasOnlineMode) {
-                lines = lines.map { line ->
-                    if (line.trim().startsWith("online-mode=")) "online-mode=false" else line
-                }.toMutableList()
-            } else {
-                lines.add("online-mode=false")
-            }
-
-            val hasConnectionThrottle = lines.any { it.trim().startsWith("connection-throttle=") }
-            if (hasConnectionThrottle) {
-                lines = lines.map { line ->
-                    if (line.trim().startsWith("connection-throttle=")) "connection-throttle=0" else line
-                }.toMutableList()
-            } else {
-                lines.add("connection-throttle=0")
-            }
-
-            val portLine = "server-port=${port.get()}"
-            val hasPort = lines.any { it.trim().startsWith("server-port=") }
-            if (hasPort) {
-                lines = lines.map { line ->
-                    if (line.trim().startsWith("server-port=")) portLine else line
-                }.toMutableList()
-            } else {
-                lines.add(portLine)
-            }
-
-            // Disable spawn protection so tests can damage players near spawn
-            val hasSpawnProtection = lines.any { it.trim().startsWith("spawn-protection=") }
-            if (hasSpawnProtection) {
-                lines = lines.map { line ->
-                    if (line.trim().startsWith("spawn-protection=")) "spawn-protection=0" else line
-                }.toMutableList()
-            } else {
-                lines.add("spawn-protection=0")
-            }
-
-            // Enable RCON so the runner can send commands over a proper protocol
-            val rconProperties = mapOf(
-                "enable-rcon" to "true",
-                "rcon.port" to rconPort.get().toString(),
-                "rcon.password" to rconPassword.get()
-            )
-            for ((key, value) in rconProperties) {
-                val hasKey = lines.any { it.trim().startsWith("$key=") }
-                if (hasKey) {
-                    lines = lines.map { line ->
-                        if (line.trim().startsWith("$key=")) "$key=$value" else line
-                    }.toMutableList()
-                } else {
-                    lines.add("$key=$value")
-                }
-            }
-
-            Files.write(serverProperties.toPath(), lines)
+        val lines = if (serverProperties.exists()) {
+            Files.readAllLines(serverProperties.toPath())
         } else {
-            logger.lifecycle("Creating server.properties with online-mode=false, connection-throttle=0, spawn-protection=0, enable-rcon=true and server-port=${port.get()}")
-            Files.write(
-                serverProperties.toPath(),
-                listOf("online-mode=false", "connection-throttle=0", "spawn-protection=0", "server-port=${port.get()}", "enable-rcon=true", "rcon.port=${rconPort.get()}", "rcon.password=${rconPassword.get()}")
-            )
+            logger.lifecycle("Creating server.properties with ${forcedProperties.keys.joinToString()}")
+            emptyList()
         }
+        val unwritten = LinkedHashMap(forcedProperties)
+        val updated = lines.map { line ->
+            val key = line.substringBefore('=', missingDelimiterValue = "").trim()
+            unwritten.remove(key)?.let { "$key=$it" } ?: line
+        } + unwritten.map { (key, value) -> "$key=$value" }
+        Files.write(serverProperties.toPath(), updated)
 
         configureBukkitSettings(runDirectory)
         configureSpigotSettings(runDirectory)
@@ -229,7 +190,8 @@ abstract class PaperProvisionTask : DefaultTask() {
                 throw GradleException("No builds found for Minecraft version $version")
             }
 
-            val latestBuild = buildsArray.last().asInt
+            // Fill lists builds newest first; take the highest number rather than trust the order.
+            val latestBuild = buildsArray.maxOf { it.asInt }
             logger.lifecycle("Found latest build: $latestBuild")
 
             val buildInfoUrl = "https://fill.papermc.io/v3/projects/paper/versions/$version/builds/$latestBuild"
