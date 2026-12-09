@@ -25,6 +25,10 @@ Defines an individual test case.
   List of environment names where this test is allowed to run.
 </ParamField>
 
+<ParamField path="options.timeout" type="number">
+  This test's time limit in milliseconds, instead of the run's (`TEST_TIMEOUT`, else 30 seconds). For a test that legitimately takes longer, such as one that restarts the server.
+</ParamField>
+
 ```typescript
 import { test, expect } from '@plugwright/runner';
 
@@ -203,6 +207,30 @@ Executes a command from the server console.
 ```javascript
 await server.execute(`give ${player.username} diamond 64`);
 ```
+
+#### `server.restart(options?)`
+
+Stops the server and starts it again, for testing what survives a restart. Every bot is disconnected first; call `player.rejoin()` to bring a player back. Only environments reporting the `restart` capability support it (`local` does), so mark such tests `{ requires: { restart: true } }`.
+
+<ParamField path="options.whileStopped" type="() => Promise<void>">
+  Runs while the server is down, before it starts again: the place to edit its files.
+</ParamField>
+
+```javascript
+test('homes survive a restart', { requires: { restart: true } }, async ({ player, server }) => {
+  player.chat('/sethome base');
+  await server.restart();
+  await player.rejoin();
+  player.chat('/homes');
+  await expect(player).toHaveReceivedMessage('base');
+});
+```
+
+### Properties
+
+#### `server.directory`
+
+The server's directory on this machine, or `null` when the environment does not own one (`external`). Combine it with `whileStopped` to change a configuration file between runs of the server.
 
 ## Exported Utilities
 

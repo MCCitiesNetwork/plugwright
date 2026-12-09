@@ -53,6 +53,7 @@ Capability keys come from the environment's own report, after it has connected:
 | `console` | boolean | Commands can be run at all |
 | `consoleOutput` | `full` / `responses` / `none` | Whole server log, only command answers, or nothing |
 | `op` | boolean | The environment can grant operator status |
+| `restart` | boolean | `server.restart()` can stop and start the server (`local`) |
 
 A boolean `true` capability is satisfied by anything other than `false`, `'none'` or an absent value. To demand one specific value, map it in the object:
 

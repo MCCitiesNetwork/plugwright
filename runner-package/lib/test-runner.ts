@@ -170,13 +170,14 @@ interface ExecuteParams {
  * pre-plugin-host behavior.
  */
 async function executeTest(params: ExecuteParams): Promise<void> {
-    const { testCase, ctx, finalizers, abort, plugins, timeoutMs, pluginBeforeEach, pluginAfterEach } = params;
+    const { testCase, ctx, finalizers, abort, plugins, pluginBeforeEach, pluginAfterEach } = params;
+    const timeoutMs = testCase.timeoutMs ?? params.timeoutMs;
 
     let timeoutHandle: ReturnType<typeof setTimeout>;
     const timeoutPromise = new Promise<never>((_, reject) => {
         timeoutHandle = setTimeout(() => {
             abort.abort();
-            reject(new Error(`Test timed out after ${timeoutMs}ms. You can increase this by setting the TEST_TIMEOUT environment variable.`));
+            reject(new Error(`Test timed out after ${timeoutMs}ms. You can increase this with the test's timeout option or the TEST_TIMEOUT environment variable.`));
         }, timeoutMs);
     });
 

@@ -28,4 +28,26 @@ export class ServerWrapper {
         }
         return this.session.console.execute(cmd, timeoutMs);
     }
+
+    /** The server's directory on this machine, for reading or editing its files; `null` when
+     *  the environment does not own one (`external`). */
+    get directory(): string | null {
+        return this.session.env.directory?.() ?? null;
+    }
+
+    /**
+     * Stops the server and starts it again, for testing what survives a restart. Every bot is
+     * disconnected first; call `player.rejoin()` afterwards to bring a player back.
+     * `whileStopped` runs while the server is down: the place to edit its files. Needs
+     * `{ requires: { restart: true } }` (only `local` offers it).
+     */
+    async restart(options: { whileStopped?: () => Promise<void> } = {}): Promise<void> {
+        const env = this.session.env;
+        if (!env.capabilities.restart || !env.restart) {
+            throw new Error(`Environment "${env.id}" cannot restart its server`);
+        }
+        await Promise.all(this.session.bots.map(bot => this.session.disconnectBot(bot, bot.username ?? 'bot')));
+        await env.restart(options.whileStopped);
+        this.session.refreshConsole();
+    }
 }

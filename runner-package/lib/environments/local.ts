@@ -10,6 +10,7 @@ const CAPABILITIES: EnvironmentCapabilities = {
     console: true,
     consoleOutput: 'full',
     op: true,
+    restart: true,
 };
 
 /**
@@ -37,7 +38,23 @@ export class LocalEnvironment implements Environment {
 
     async setup(session: Session): Promise<void> {
         this.session = session;
+        this._installProcessGuards();
+        await this._start(session);
+    }
 
+    directory(): string | null {
+        return this.config.serverDir ?? null;
+    }
+
+    async restart(whileStopped?: () => Promise<void>): Promise<void> {
+        if (!this.session) throw new Error('Cannot restart a server that was never set up');
+        console.log(pc.bold('Restarting Paper server...'));
+        await this.teardown();
+        if (whileStopped) await whileStopped();
+        await this._start(this.session);
+    }
+
+    private async _start(session: Session): Promise<void> {
         const { serverJar, serverDir, javaPath } = this.config;
         if (!serverJar || !serverDir || !javaPath) {
             throw new Error('Environment config must provide serverJar, serverDir and javaPath');
@@ -52,7 +69,6 @@ export class LocalEnvironment implements Environment {
             stdio: ['pipe', 'pipe', 'pipe'],
         });
         this.serverProcess = serverProcess;
-        this._installProcessGuards(serverProcess);
 
         // stdout/stderr continuously feed the full console log — this is what makes
         // `consoleOutput: 'full'` true and `expect(server).toHaveReceivedMessage` work.
@@ -120,6 +136,7 @@ export class LocalEnvironment implements Environment {
         if (this._rconConsole?.close) {
             await this._rconConsole.close();
         }
+        this._rconConsole = null;
 
         const serverProcess = this.serverProcess;
         if (!serverProcess) return;
@@ -153,6 +170,7 @@ export class LocalEnvironment implements Environment {
         serverProcess.stdin.end();
         serverProcess.stdout.destroy();
         serverProcess.stderr.destroy();
+        this.serverProcess = null;
     }
 
     private _waitForServerStart(serverProcess: ChildProcessWithoutNullStreams): Promise<void> {
@@ -196,12 +214,17 @@ export class LocalEnvironment implements Environment {
     }
 
     /**
+     * Installed once per run, not per start: they act on whichever server process is current,
+     * so a restart neither stacks handlers nor leaves the new process unguarded.
+     *
      * Kills the Paper process tree if our own process dies unexpectedly — Gradle task
      * cancelled from the IDE, SIGKILL from upstream, etc. Otherwise java.exe keeps
      * running and holds run/logs/latest.log open, breaking the next clean on Windows.
      */
-    private _installProcessGuards(serverProcess: ChildProcessWithoutNullStreams): void {
+    private _installProcessGuards(): void {
         const killServerTree = (): void => {
+            const serverProcess = this.serverProcess;
+            if (!serverProcess) return;
             if (!serverProcess.pid || serverProcess.killed || serverProcess.exitCode !== null) return;
             try {
                 if (process.platform === 'win32') {

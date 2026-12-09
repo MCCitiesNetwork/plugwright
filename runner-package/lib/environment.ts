@@ -8,6 +8,9 @@ export interface EnvironmentCapabilities {
     console: boolean;
     consoleOutput: 'full' | 'responses' | 'none';
     op: boolean;
+    /** `server.restart()` works: the environment can stop its server and start it again
+     *  within one run. Absent means false. */
+    restart?: boolean;
 }
 
 export interface BotConnectionOptions {
@@ -42,4 +45,10 @@ export interface Environment {
      *  default (no-op when absent) matches `local`'s always-immediate connect. */
     beforeJoin?(): Promise<void>;
     teardown(): Promise<void>;
+    /** Stops the server, awaits `whileStopped` (if given), then starts it again and reconnects
+     *  the console. Only environments reporting `capabilities.restart` implement it. Bots are
+     *  disconnected by the caller first. */
+    restart?(whileStopped?: () => Promise<void>): Promise<void>;
+    /** The server's own directory on this machine, when the environment owns one. */
+    directory?(): string | null;
 }
