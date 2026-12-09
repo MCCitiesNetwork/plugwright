@@ -54,3 +54,44 @@ jobs:
           PLUGWRIGHT_PUBLISH_USER: ${{ secrets.MAVEN_USERNAME }}
           PLUGWRIGHT_PUBLISH_PASSWORD: ${{ secrets.MAVEN_PASSWORD }}
           PLUGWRIGHT_PUBLISH_PUBLIC_ENABLED: 'false'
+
+  # npm cannot install runner-package/ from git, so a tag carries the built package at its
+  # root (scripts/tag-runner.sh). Runs after the plugin is published, so a runner tag never
+  # names a version whose Gradle plugin is missing.
+  runner-tag:
+    needs: deploy
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Build the runner
+        working-directory: runner-package
+        run: |
+          npm ci
+          npm run build
+
+      # A -SNAPSHOT tag moves with each publish, like the snapshot it matches; any other
+      # version's tag is pushed once and never overwritten.
+      - name: Tag and push the built runner
+        env:
+          GIT_AUTHOR_NAME: github-actions[bot]
+          GIT_AUTHOR_EMAIL: 41898282+github-actions[bot]@users.noreply.github.com
+          GIT_COMMITTER_NAME: github-actions[bot]
+          GIT_COMMITTER_EMAIL: 41898282+github-actions[bot]@users.noreply.github.com
+        run: |
+          TAG=$(scripts/tag-runner.sh)
+          if [[ "$TAG" == *-SNAPSHOT ]]; then
+            git push --force origin "refs/tags/$TAG"
+          else
+            git push origin "refs/tags/$TAG"
+          fi
+          echo "Install with: \"@plugwright/runner\": \"github:${{ github.repository }}#$TAG\"" >> "$GITHUB_STEP_SUMMARY"
