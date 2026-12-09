@@ -25,6 +25,10 @@ Defines an individual test case.
   List of environment names where this test is allowed to run.
 </ParamField>
 
+<ParamField path="options.timeout" type="number">
+  This test's time limit in milliseconds, instead of the run's (`TEST_TIMEOUT`, else 30 seconds). For a test that legitimately takes longer, such as one that restarts the server.
+</ParamField>
+
 ```typescript
 import { test, expect } from '@plugwright/runner';
 

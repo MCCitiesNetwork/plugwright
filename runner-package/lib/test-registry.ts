@@ -23,6 +23,9 @@ export interface TestOptions {
      *  at once. One failing instance fails the whole test. Defaults to 1 (sequential, no pool
      *  requirement). Validated against the pool's capacity before any test runs. */
     concurrency?: number;
+    /** This test's time limit in milliseconds, instead of the run's (`TEST_TIMEOUT`, else 30 s).
+     *  For a test that legitimately takes longer, such as one that restarts the server. */
+    timeout?: number;
 }
 
 interface DescribeScope {
@@ -42,6 +45,8 @@ export interface TestCase {
     requires: RequiresMap;
     environments: string[] | null;
     concurrency: number;
+    /** `options.timeout`, or null for the run's limit. */
+    timeoutMs: number | null;
 }
 
 /** What a `describe.serial` block accepts beyond the usual filters. */
@@ -97,7 +102,17 @@ function scopedEntry(name: string, options: TestOptions) {
         requires: options.requires ?? {},
         environments: options.environments ?? null,
         concurrency: normalizeConcurrency(options.concurrency),
+        timeoutMs: normalizeTimeout(options.timeout),
     };
+}
+
+/** A timeout must be a positive number of milliseconds; checked at registration like `concurrency`. */
+function normalizeTimeout(timeout: number | undefined): number | null {
+    if (timeout === undefined) return null;
+    if (!Number.isFinite(timeout) || timeout <= 0) {
+        throw new Error(`Test "timeout" must be a positive number of milliseconds, got ${timeout}`);
+    }
+    return timeout;
 }
 
 /** `concurrency` must be a whole number of at least 1 — anything else can't be turned into a
