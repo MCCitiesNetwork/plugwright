@@ -7,6 +7,18 @@ import type { Account } from './account.js';
 import { microsoftAuthWithCache } from './microsoft-auth.js';
 
 /**
+ * Maps a server version to one the mineflayer fork has protocol data for. Year-style versions
+ * (26.1, 26.3, …) ship hotfixes as `26.N.x` that mineflayer may not list, so `26.1.2` falls back
+ * to `26.1` when only that is tested. Only year-style versions get this: under the old scheme a
+ * patch can change the protocol (1.19 and 1.19.1 differ), so `1.x.y` is passed through as-is.
+ */
+export function clientVersionFor(version: string): string {
+    const hotfix = /^(\d{2,}\.\d+)\.\d+$/.exec(version);
+    if (!hotfix || mineflayer.testedVersions.includes(version)) return version;
+    return mineflayer.testedVersions.includes(hotfix[1]) ? hotfix[1] : version;
+}
+
+/**
  * Append-only line buffer. Replaces the old module-level `string[]` singletons
  * (`messageBuffer`, `serverConsoleBuffer`) that a session's buffers used to be.
  */
@@ -70,10 +82,7 @@ export class Session {
     }
 
     createBot(options: BotConnectionOptions & { username: string }): Bot {
-        let version = options.version;
-        if (version && version.startsWith('26.1.')) {
-            version = '26.1';
-        }
+        const version = options.version ? clientVersionFor(options.version) : options.version;
 
         const bot = mineflayer.createBot({
             host: options.host,

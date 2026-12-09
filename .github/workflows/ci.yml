@@ -23,6 +23,7 @@ on:
         options:
           - '1.21.11'
           - '26.1.2'
+          - '26.3'
       java_version:
         description: 'Java version'
         required: true
