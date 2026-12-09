@@ -204,6 +204,30 @@ Executes a command from the server console.
 await server.execute(`give ${player.username} diamond 64`);
 ```
 
+#### `server.restart(options?)`
+
+Stops the server and starts it again, for testing what survives a restart. Every bot is disconnected first; call `player.rejoin()` to bring a player back. Only environments reporting the `restart` capability support it (`local` does), so mark such tests `{ requires: { restart: true } }`.
+
+<ParamField path="options.whileStopped" type="() => Promise<void>">
+  Runs while the server is down, before it starts again: the place to edit its files.
+</ParamField>
+
+```javascript
+test('homes survive a restart', { requires: { restart: true } }, async ({ player, server }) => {
+  player.chat('/sethome base');
+  await server.restart();
+  await player.rejoin();
+  player.chat('/homes');
+  await expect(player).toHaveReceivedMessage('base');
+});
+```
+
+### Properties
+
+#### `server.directory`
+
+The server's directory on this machine, or `null` when the environment does not own one (`external`). Combine it with `whileStopped` to change a configuration file between runs of the server.
+
 ## Exported Utilities
 
 The Plugwright framework exports several utility functions to help you write robust tests.
