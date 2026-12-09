@@ -54,6 +54,8 @@ jobs:
           PLUGWRIGHT_PUBLISH_USER: ${{ secrets.MAVEN_USERNAME }}
           PLUGWRIGHT_PUBLISH_PASSWORD: ${{ secrets.MAVEN_PASSWORD }}
           PLUGWRIGHT_PUBLISH_PUBLIC_ENABLED: 'false'
+          PLUGWRIGHT_PUBLISH_GROUP: com.minecraftcitiesnetwork
+          PLUGWRIGHT_PUBLISH_PLUGIN_ID: com.minecraftcitiesnetwork.plugwright
 
   # npm cannot install runner-package/ from git, so a tag carries the built package at its
   # root (scripts/tag-runner.sh). Runs after the plugin is published, so a runner tag never

@@ -47,12 +47,26 @@ tasks.named<Jar>("jar") {
     from(externalJar.map { zipTree(it.archiveFile) })
 }
 
+// The coordinates the plugin is published under. Upstream's by default, so a build that sets
+// nothing publishes exactly as before. A fork publishing to its own repository may only be
+// allowed to write under its own group, and Gradle files the plugin marker under the plugin id,
+// so both can be named: the group of the plugwright-bundle artifact, and the id a consumer
+// applies. Only the coordinates change; the plugin's classes are the same either way.
+val publishGroup = providers.gradleProperty("plugwright.publish.group")
+    .orElse(providers.environmentVariable("PLUGWRIGHT_PUBLISH_GROUP"))
+    .orElse("io.github.drownek")
+val publishPluginId = providers.gradleProperty("plugwright.publish.pluginId")
+    .orElse(providers.environmentVariable("PLUGWRIGHT_PUBLISH_PLUGIN_ID"))
+    .orElse("io.github.drownek.plugwright")
+
+group = publishGroup.get()
+
 gradlePlugin {
     website.set("https://github.com/drownek/plugwright")
     vcsUrl.set("https://github.com/drownek/plugwright.git")
     plugins {
         create("plugwright") {
-            id = "io.github.drownek.plugwright"
+            id = publishPluginId.get()
             displayName = "Plugwright Testing Plugin"
             description = "End-to-end testing framework for Paper/Spigot Minecraft plugins"
             tags.set(listOf("minecraft", "paper", "spigot", "testing", "e2e"))
