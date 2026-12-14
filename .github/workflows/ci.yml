@@ -106,7 +106,8 @@ jobs:
       - name: Wait for the stand server
         working-directory: ./example_plugin/src/test/e2e/generated/local/run
         timeout-minutes: 2
-        run: tail -n +1 -f stand-server.log | grep -q -m 1 'Done'
+        # Paper also logs "Done remapping server" and "Done preparing level", long before RCON is up.
+        run: tail -n +1 -f stand-server.log | grep -q -m 1 -E 'Done \([0-9.]+s\)!'
       - name: Verify authentication (Ping)
         working-directory: ./example_plugin
         run: ./gradlew plugwrightPingStand
