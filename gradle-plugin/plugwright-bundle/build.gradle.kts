@@ -30,6 +30,9 @@ dependencies {
     compileOnly(project(":plugwright-core"))
     compileOnly(project(":plugwright-local"))
     compileOnly(project(":plugwright-external"))
+
+    testImplementation("org.junit.jupiter:junit-jupiter:5.11.4")
+    testRuntimeOnly("org.junit.platform:junit-platform-launcher")
 }
 
 // This is the module published under the plugin id, so its jar must carry the api, core and
@@ -45,6 +48,16 @@ tasks.named<Jar>("jar") {
     from(coreJar.map { zipTree(it.archiveFile) })
     from(localJar.map { zipTree(it.archiveFile) })
     from(externalJar.map { zipTree(it.archiveFile) })
+}
+
+// TestKit loads the plugin from this module's runtime classpath, which leaves out the classes
+// that only arrive through the merged jar.
+tasks.pluginUnderTestMetadata {
+    pluginClasspath.from(apiJar, coreJar, localJar, externalJar)
+}
+
+tasks.test {
+    useJUnitPlatform()
 }
 
 // The coordinates the plugin is published under. Upstream's by default, so a build that sets
