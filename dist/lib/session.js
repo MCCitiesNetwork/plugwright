@@ -1,0 +1,198 @@
+import mineflayer from 'mineflayer';
+import pc from 'picocolors';
+import { microsoftAuthWithCache } from './microsoft-auth.js';
+/**
+ * Maps a server version to one the mineflayer fork has protocol data for. Year-style versions
+ * (26.1, 26.3, …) ship hotfixes as `26.N.x` that mineflayer may not list, so `26.1.2` falls back
+ * to `26.1` when only that is tested. Only year-style versions get this: under the old scheme a
+ * patch can change the protocol (1.19 and 1.19.1 differ), so `1.x.y` is passed through as-is.
+ */
+export function clientVersionFor(version) {
+    const hotfix = /^(\d{2,}\.\d+)\.\d+$/.exec(version);
+    if (!hotfix || mineflayer.testedVersions.includes(version))
+        return version;
+    return mineflayer.testedVersions.includes(hotfix[1]) ? hotfix[1] : version;
+}
+/**
+ * Append-only line buffer. Replaces the old module-level `string[]` singletons
+ * (`messageBuffer`, `serverConsoleBuffer`) that a session's buffers used to be.
+ */
+export class MessageBuffer {
+    constructor() {
+        this.lines = [];
+    }
+    push(line) {
+        this.lines.push(line);
+    }
+    get length() {
+        return this.lines.length;
+    }
+    clear() {
+        this.lines.length = 0;
+    }
+    slice(start, end) {
+        return this.lines.slice(start, end);
+    }
+    find(predicate) {
+        return this.lines.find(predicate);
+    }
+    some(predicate) {
+        return this.lines.some(predicate);
+    }
+}
+/**
+ * Everything scoped to one test run against one environment: active bots, the
+ * message/console-log buffers matchers poll, and the console channel. Replaces
+ * the module-level singletons that made it impossible to run two environments
+ * in one process.
+ *
+ * `testRegistry`/`scopeStack` (test-registry.ts) stay module-level with a
+ * per-file reset — correct only as long as one process runs one environment
+ * and files run sequentially. Don't reach for this class to parallelize spec
+ * files without revisiting that too.
+ */
+export class Session {
+    constructor(env) {
+        this.console = null;
+        this.bots = [];
+        this.consoleLog = new MessageBuffer();
+        /** Set once by the runner after loading plugins. Fired by `PlayerWrapper.join()` on
+         *  every connection (initial join and every `rejoin()`), not called directly by
+         *  `Session` itself. */
+        this.onPlayerCreate = null;
+        this._remainder = '';
+        this.env = env;
+    }
+    /** Pulls the console channel from the environment. Called once `env.setup()` has produced one. */
+    refreshConsole() {
+        this.console = this.env.console();
+    }
+    createBot(options) {
+        const version = options.version ? clientVersionFor(options.version) : options.version;
+        const bot = mineflayer.createBot({
+            host: options.host,
+            port: options.port,
+            username: options.username,
+            version,
+            // A custom function here (instead of the 'microsoft' string) so profile/certificate
+            // fetches are cached across bots for the same account — see microsoft-auth.ts.
+            auth: options.auth === 'microsoft' ? microsoftAuthWithCache(options.username) : options.auth,
+            // mineflayer's own default (logErrors: true) does `bot.on('error', e =>
+            // console.log(e))` unconditionally — fine for an occasional bad packet, but a
+            // server sending something outside the client's protocol data (e.g. a particle
+            // type minecraft-data doesn't recognise for this version) can emit that error
+            // hundreds of times a second. Full exceptions logged synchronously at that rate
+            // starve the event loop and the piped stdout, so timers that would otherwise
+            // fail the test fast stop firing in any useful time. Handled below instead, with
+            // logging throttled so the connection survives being spammed by a packet type it
+            // can't decode.
+            logErrors: false,
+            ...(options.profilesFolder ? { profilesFolder: options.profilesFolder } : {}),
+        });
+        this.bots.push(bot);
+        let errorCount = 0;
+        let lastLoggedAt = 0;
+        bot.on('error', (err) => {
+            errorCount++;
+            const now = Date.now();
+            if (now - lastLoggedAt > 1000) {
+                console.log(`${pc.cyan(`[Bot ${options.username}]`)} ${pc.dim(`Error (${errorCount} so far): ${err.message}`)}`);
+                lastLoggedAt = now;
+            }
+        });
+        bot.once('end', (reason) => {
+            console.log(`${pc.cyan(`[Bot ${options.username}]`)} ${pc.dim(`Connection ended: ${reason}`)}`);
+        });
+        return bot;
+    }
+    removeBot(bot) {
+        const idx = this.bots.indexOf(bot);
+        if (idx !== -1)
+            this.bots.splice(idx, 1);
+    }
+    /**
+     * Disconnects a bot, waiting for the `end` event or a timeout.
+     * Skips the wait entirely if the client is already ended.
+     *
+     * Every exit path removes the bot's listeners: a disconnected client isn't reused, so
+     * nothing should still be reacting to its events (mineflayer keeps the client object
+     * alive briefly after `end`, and a stale listener firing during that window is how a
+     * message meant for a torn-down player used to reach the wrong place).
+     */
+    disconnectBot(bot, label, timeoutMs = 3000) {
+        const cleanupListeners = () => {
+            try {
+                bot.removeAllListeners();
+            }
+            catch (err) {
+                console.log(`${pc.cyan(`[Bot ${label}]`)} ${pc.dim(`Warning: failed to remove listeners: ${err.message}`)}`);
+            }
+        };
+        const isAlreadyEnded = !!bot._client?.ended;
+        if (isAlreadyEnded) {
+            cleanupListeners();
+            return Promise.resolve();
+        }
+        return new Promise((resolve) => {
+            const timeout = setTimeout(() => {
+                console.log(`${pc.cyan(`[Bot ${label}]`)} ${pc.dim('Disconnect timeout, continuing')}`);
+                cleanupListeners();
+                resolve();
+            }, timeoutMs);
+            try {
+                bot.once('end', () => {
+                    clearTimeout(timeout);
+                    cleanupListeners();
+                    resolve();
+                });
+                bot.quit();
+            }
+            catch (err) {
+                console.log(`${pc.cyan(`[Bot ${label}]`)} ${pc.dim(`Error during disconnect: ${err.message}`)}`);
+                clearTimeout(timeout);
+                cleanupListeners();
+                resolve();
+            }
+        });
+    }
+    /** Disconnects every bot except those in `keep`. Called with no argument, this is a full
+     *  teardown, which is what the end of a test does.
+     *
+     *  Each bot goes through `disconnectBot`, which is also what strips its listeners: a kept
+     *  bot is still connected and still listening, so tearing the others down must not be a
+     *  second implementation that forgets to.
+     *
+     *  Snapshots which bots to disconnect before the `await`, then removes exactly those from
+     *  `this.bots` afterward — not "whatever isn't in `keep`" recomputed after the fact. A
+     *  concurrent caller can push a new bot onto `this.bots` while this call is awaiting; that
+     *  bot is in neither snapshot, so it survives here untouched instead of being silently
+     *  dropped from tracking without ever being disconnected. */
+    async disconnectAllBots(keep = []) {
+        const keepSet = new Set(keep);
+        const toDisconnect = this.bots.filter(b => !keepSet.has(b));
+        await Promise.all(toDisconnect.map((b, i) => this.disconnectBot(b, b.username ?? `bot-${i}`, 2000)));
+        const disconnectedSet = new Set(toDisconnect);
+        for (let i = this.bots.length - 1; i >= 0; i--) {
+            if (disconnectedSet.has(this.bots[i]))
+                this.bots.splice(i, 1);
+        }
+    }
+    /** Feeds raw environment output (e.g. Minecraft server stdout/stderr) into the console log buffer. */
+    writeConsoleOutput(data) {
+        const text = (this._remainder + data.toString()).replace(/\r\n/g, '\n');
+        const lines = text.split('\n');
+        this._remainder = lines.pop() || '';
+        for (const line of lines) {
+            if (line.length > 0) {
+                this.consoleLog.push(line);
+            }
+        }
+        const prefixed = lines
+            .map(line => line.length > 0 ? `${pc.gray('[MC]')} ${line}\n` : '\n')
+            .join('');
+        if (prefixed.length > 0) {
+            process.stdout.write(prefixed);
+        }
+    }
+}
+//# sourceMappingURL=session.js.map

@@ -1,0 +1,281 @@
+import { createPlayerExtensions } from './wrappers.js';
+import { MessageBuffer } from './session.js';
+import { poll, waitUntil } from './utils.js';
+import pc from 'picocolors';
+export class PlayerWrapper {
+    get inventory() {
+        return this.bot.inventory;
+    }
+    get username() {
+        return this.bot.username;
+    }
+    constructor(bot, session, serverWrapper) {
+        /** This player's own received-chat log. Kept per player, not per session, so one bot's
+         *  chat can't satisfy — or pollute — an assertion made against another bot in the same
+         *  test run. */
+        this.messageBuffer = new MessageBuffer();
+        this._spawnPromise = null;
+        this._listenersBot = null;
+        this.bot = bot;
+        this.session = session;
+        this.serverWrapper = serverWrapper;
+        this._bindExtensions(bot);
+    }
+    _bindExtensions(bot) {
+        const extensions = createPlayerExtensions(bot);
+        this.gui = extensions.gui.bind(this);
+    }
+    /** @internal */
+    _captureSpawnPromise(timeout = 30000) {
+        const bot = this.bot;
+        // NOTE: bot.username is undefined until the client actually connects
+        // and completes the handshake, so we resolve it lazily inside handlers.
+        const name = () => bot.username ?? this.username ?? 'bot';
+        this._spawnPromise = new Promise((resolve, reject) => {
+            const timer = setTimeout(() => {
+                cleanup();
+                reject(new Error(`Bot ${name()} failed to spawn within ${timeout}ms`));
+            }, timeout);
+            const onSpawn = () => {
+                cleanup();
+                console.log(`${pc.cyan(`[Bot ${name()}]`)} Spawned successfully`);
+                resolve();
+            };
+            const onError = (err) => {
+                cleanup();
+                console.log(`${pc.cyan(`[Bot ${name()}]`)} ${pc.red(`Connection error: ${err.message}`)}`);
+                reject(err);
+            };
+            const onKicked = (reason) => {
+                cleanup();
+                console.log(`${pc.cyan(`[Bot ${name()}]`)} ${pc.red(`Kicked: ${reason}`)}`);
+                reject(new Error(`Bot ${name()} was kicked: ${reason}`));
+            };
+            const cleanup = () => {
+                clearTimeout(timer);
+                bot.removeListener('spawn', onSpawn);
+                bot.removeListener('error', onError);
+                bot.removeListener('kicked', onKicked);
+            };
+            bot.once('spawn', onSpawn);
+            bot.once('error', onError);
+            bot.once('kicked', onKicked);
+        });
+        this._spawnPromise.catch(() => { });
+    }
+    async join(options = {}) {
+        const { timeout = 30000 } = options;
+        if (!this._spawnPromise) {
+            this._captureSpawnPromise(timeout);
+        }
+        // Listeners go up before the first await: a login wall greets the bot as soon as it
+        // enters the play state, and a prompt that arrives before the message buffer exists
+        // is a prompt no authentication plugin can answer.
+        this._registerPersistentListeners();
+        if (this._account) {
+            // Authentication has to happen while the server still holds the player: AuthMe and
+            // friends keep an unauthenticated bot out of the world entirely, so waiting for the
+            // spawn first would wait for something login is the precondition of.
+            await Promise.race([this._spawnPromise, this._waitForLogin(timeout)]);
+            await this.session.onPlayerCreate?.(this, { account: this._account, env: this.session.env });
+        }
+        await this._spawnPromise;
+        this._spawnPromise = null;
+    }
+    /** Resolves once the client is in the play state, where chat works and the server's login
+     *  prompt has been delivered. Never rejects on its own — it is raced against the spawn
+     *  promise, which already fails on a kick, an error or a timeout. */
+    _waitForLogin(timeout) {
+        if (this.bot.entity)
+            return Promise.resolve();
+        return new Promise((resolve) => {
+            const timer = setTimeout(() => {
+                this.bot.removeListener('login', onLogin);
+                resolve();
+            }, timeout);
+            const onLogin = () => {
+                clearTimeout(timer);
+                resolve();
+            };
+            this.bot.once('login', onLogin);
+        });
+    }
+    /** @internal */
+    _setAccount(account) {
+        this._account = account;
+    }
+    /** The account this player connected with. Set for every player the runner creates
+     *  (`createPlayer` always calls `_setAccount`); undefined only if constructed by hand. */
+    get account() {
+        return this._account;
+    }
+    _registerPersistentListeners() {
+        if (this._listenersBot === this.bot)
+            return;
+        this._listenersBot = this.bot;
+        // Read on each line, not captured here: `username` is `bot.username`, which stays
+        // undefined until the client is through the handshake (see `_captureSpawnPromise`,
+        // which reads it the same way). A snapshot taken here is what put "[Bot undefined]"
+        // in front of chat lines — including every line a login wall produces, which are the
+        // ones worth reading when authentication goes wrong.
+        const botUsername = () => this.bot.username;
+        const bot = this.bot;
+        bot.on('message', (jsonMsg) => {
+            const message = String(jsonMsg);
+            console.log(`${pc.cyan(`[Bot ${botUsername()}]`)} ${pc.dim(`Received message: "${message}"`)}`);
+            this.messageBuffer.push(message);
+        });
+        bot.on('windowOpen', (window) => {
+            if (process.env.PLUGWRIGHT_DEBUG !== '1')
+                return;
+            const win = window;
+            console.log(`${pc.gray('[DEBUG]')} ${pc.cyan(`[Bot ${botUsername()}]`)} ${pc.gray(`Global windowOpen event - Title: "${win.title}", Type: ${win.type}, SlotCount: ${win.slots?.length}`)}`);
+        });
+        bot.on('windowClose', (window) => {
+            if (process.env.PLUGWRIGHT_DEBUG !== '1')
+                return;
+            const win = window;
+            console.log(`${pc.gray('[DEBUG]')} ${pc.cyan(`[Bot ${botUsername()}]`)} ${pc.gray(`windowClose event - Window: ${win?.title || 'unknown'}`)}`);
+        });
+    }
+    /**
+     * Sends a chat message as this bot.
+     *
+     * `options.secrets` lists values that must not appear in the line this call logs — a
+     * password, a token, anything the caller already holds and knows is sensitive. Each
+     * occurrence of a listed value is replaced in the *logged* copy of `message`; what goes
+     * to the server is untouched.
+     *
+     * The list is the caller's to supply, and an empty one redacts nothing. Guessing which
+     * argument of an arbitrary command is a password would mean this method knowing every
+     * plugin's command shapes, and a guess that misses fails open — it prints the secret. The
+     * caller is the only one who knows, so the caller says so.
+     */
+    chat(message, options = {}) {
+        const { secrets = [] } = options;
+        const logged = secrets.reduce((text, secret) => (secret ? text.split(secret).join('[REDACTED]') : text), message);
+        const name = this.bot?.username ?? this.username;
+        const tag = name ? `[Bot ${name}]` : '[Bot]';
+        console.log(`${pc.cyan(tag)} ${pc.dim(`Chatting: ${logged}`)}`);
+        this.bot.chat(message);
+    }
+    /**
+     * Clears the received message history for this player.
+     */
+    clearMessages() {
+        this.messageBuffer.clear();
+    }
+    getMessageBufferIndex() {
+        return this.messageBuffer.length;
+    }
+    nextMessage(options = {}) {
+        const { timeout = 5000 } = options;
+        return new Promise((resolve, reject) => {
+            const timer = setTimeout(() => {
+                this.bot.removeListener('message', handler);
+                reject(new Error('Timeout: no message received'));
+            }, timeout);
+            const handler = (jsonMsg) => {
+                clearTimeout(timer);
+                this.bot.removeListener('message', handler);
+                resolve(String(jsonMsg));
+            };
+            this.bot.on('message', handler);
+        });
+    }
+    async makeOp() {
+        const response = await this.serverWrapper.execute(`minecraft:op ${this.username}`);
+        if (!/operator/i.test(response) && !/nothing changed/i.test(response)) {
+            throw new Error(`Player ${this.username} was not opped: ${response.trim() || 'no response from the console'}`);
+        }
+    }
+    async deOp() {
+        await this.serverWrapper.execute(`minecraft:deop ${this.username}`);
+    }
+    async setGameMode(mode) {
+        if (this.bot.game.gameMode === mode) {
+            return;
+        }
+        await this.serverWrapper.execute(`minecraft:gamemode ${mode} ${this.username}`);
+        await poll(() => this.bot.game.gameMode === mode ? true : undefined, { message: `Game mode did not change to "${mode}"` });
+    }
+    async teleport(x, y, z) {
+        await this.serverWrapper.execute(`minecraft:tp ${this.username} ${x} ${y} ${z}`);
+        await poll(() => {
+            const pos = this.bot.entity?.position;
+            if (!pos)
+                return undefined;
+            const close = Math.abs(pos.x - x) < 1 &&
+                Math.abs(pos.y - y) < 1 &&
+                Math.abs(pos.z - z) < 1;
+            return close ? true : undefined;
+        }, { message: `Teleport to ${x} ${y} ${z} timed out` });
+    }
+    /** @internal */
+    _setBotOptions(opts) {
+        this._botOptions = opts;
+    }
+    async rejoin(options = {}) {
+        if (!this._botOptions) {
+            throw new Error('Cannot rejoin: bot connection options not set. Use wrapPlayer() to create players.');
+        }
+        const shouldClear = options.clearMessages ?? true;
+        if (shouldClear) {
+            this.clearMessages();
+        }
+        const botUsername = this.username;
+        const oldBot = this.bot;
+        await this.session.disconnectBot(oldBot, botUsername);
+        this.session.removeBot(oldBot);
+        const newBot = this.session.createBot({
+            ...this._botOptions,
+            username: botUsername,
+        });
+        this.bot = newBot;
+        this._listenersBot = null;
+        this._bindExtensions(newBot);
+        this._captureSpawnPromise(options.timeout || 30000);
+        try {
+            await this.join(options);
+        }
+        catch (err) {
+            this.session.removeBot(this.bot);
+            throw err;
+        }
+    }
+    async giveItem(item, count = 1) {
+        await this.serverWrapper.execute(`minecraft:give ${this.username} ${item} ${count}`);
+        await poll(() => {
+            const total = this.bot.inventory.items()
+                .filter(i => i.name.includes(item))
+                .reduce((sum, i) => sum + i.count, 0);
+            return total >= count ? true : undefined;
+        }, { message: `Expected ${count}x "${item}" in inventory` });
+    }
+    /**
+     * Clears the player's inventory using `minecraft:clear` and waits until the
+     * bot's client-side inventory reflects the empty state.
+     *
+     * If `item` is provided, clears only items matching that name.
+     */
+    async clearInventory(itemOrOptions, options = {}) {
+        const item = typeof itemOrOptions === 'string' ? itemOrOptions : undefined;
+        const opts = typeof itemOrOptions === 'object' ? itemOrOptions : options;
+        const timeout = opts.timeout ?? 5000;
+        if (item) {
+            await this.serverWrapper.execute(`minecraft:clear ${this.username} ${item}`);
+            await waitUntil(() => !this.bot.inventory.items().some(i => i.name.includes(item)), {
+                message: `Inventory item "${item}" for ${this.username} was not cleared`,
+                timeout,
+            });
+        }
+        else {
+            await this.serverWrapper.execute(`minecraft:clear ${this.username}`);
+            await waitUntil(() => this.bot.inventory.items().length === 0, {
+                message: `Inventory for ${this.username} was not cleared`,
+                timeout,
+            });
+        }
+    }
+}
+//# sourceMappingURL=player.js.map
