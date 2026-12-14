@@ -74,15 +74,25 @@ abstract class PlugwrightMatrixTask : AbstractNodeTask() {
         val fileFilters = with(RunnerLauncher) { testFiles.orNull.splitFilter() }
         val nameFilters = with(RunnerLauncher) { testNames.orNull.splitFilter() }
 
+        // Gone before anything can fail, so a run that never starts cannot be summarised from the
+        // report of an earlier one.
+        active.forEach { deleteReports(it) }
+
+        // Resolved on the task's own thread: a provider may reach into Gradle (local mode looks up
+        // a Java toolchain), and Gradle refuses that on the pool's threads.
+        val resolved = active.map { env -> env to runCatching { resolve(env) } }
+
         val outcomes = if (parallel.get() && active.size > 1) {
             val pool = Executors.newFixedThreadPool(maxParallel.get().coerceAtLeast(1))
             try {
-                active.map { env -> pool.submit(Callable { runOne(env, nodePaths, fileFilters, nameFilters) }) }.map { it.get() }
+                resolved.map { (env, config) ->
+                    pool.submit(Callable { runOne(env, config, nodePaths, fileFilters, nameFilters) })
+                }.map { it.get() }
             } finally {
                 pool.shutdown()
             }
         } else {
-            active.map { runOne(it, nodePaths, fileFilters, nameFilters) }
+            resolved.map { (env, config) -> runOne(env, config, nodePaths, fileFilters, nameFilters) }
         }
 
         printSummaryTable(outcomes)
@@ -101,8 +111,25 @@ abstract class PlugwrightMatrixTask : AbstractNodeTask() {
 
     private data class Outcome(val env: MatrixEnvironmentInput, val summary: EnvironmentSummary?, val error: Throwable?)
 
+    /** The values of one environment's providers, safe to read from any thread. */
+    private data class ResolvedConfig(val environmentConfig: ConfigNode, val pluginConfigs: List<PluginRef>)
+
+    private fun resolve(env: MatrixEnvironmentInput): ResolvedConfig =
+        ResolvedConfig(env.environmentConfig.get(), env.pluginConfigs.get())
+
+    private fun deleteReports(env: MatrixEnvironmentInput) {
+        listOf(env.jsonReportFile, env.junitReportFile).forEach { report ->
+            if (report.exists() && !report.delete()) {
+                throw GradleException("Could not delete the previous report ${report.absolutePath}")
+            }
+        }
+    }
+
+    /** [config] is a failure when the environment's providers could not be resolved; it is
+     *  reported as this environment's error, so the others still run. */
     private fun runOne(
         env: MatrixEnvironmentInput,
+        config: Result<ResolvedConfig>,
         nodePaths: NodeManager.NodePaths,
         fileFilters: List<String>?,
         nameFilters: List<String>?
@@ -112,10 +139,11 @@ abstract class PlugwrightMatrixTask : AbstractNodeTask() {
         env.logFile.writeText("")
 
         return try {
+            val (environmentConfig, pluginConfigs) = config.getOrThrow()
             val entry = RunnerLauncher.Entry(
                 environmentName = env.name,
                 modeId = env.modeId,
-                environmentConfig = env.environmentConfig.get(),
+                environmentConfig = environmentConfig,
                 workspaceDir = env.workspaceDir,
                 configFile = env.configFile,
                 testFiles = fileFilters,
@@ -123,7 +151,7 @@ abstract class PlugwrightMatrixTask : AbstractNodeTask() {
                 excludeTests = env.excludeTests,
                 jsonReportFile = env.jsonReportFile,
                 junitReportFile = env.junitReportFile,
-                pluginConfigs = env.pluginConfigs.get(),
+                pluginConfigs = pluginConfigs,
                 runtimePackage = env.runtimePackage,
                 runtimeExport = env.runtimeExport,
             )
