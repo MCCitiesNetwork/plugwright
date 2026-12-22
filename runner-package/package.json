@@ -12,7 +12,8 @@
     "build": "rimraf dist && tsc",
     "prepublishOnly": "npm run build",
     "watch": "tsc --watch",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "test": "rimraf dist-test && tsc -p tsconfig.test.json && node --test \"dist-test/test/*.test.js\""
   },
   "files": [
     "dist"
