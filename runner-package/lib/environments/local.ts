@@ -5,6 +5,11 @@ import type { ServerConsole } from '../console.js';
 import type { LocalEnvironmentConfig } from '../config.js';
 import type { Session } from '../session.js';
 import { rconConsole } from '../rcon/index.js';
+import { sleep } from '../utils.js';
+
+/** How long the server may take to answer its first command after logging "Done". */
+const READY_TIMEOUT_MS = 30_000;
+const READY_RETRY_MS = 100;
 
 const CAPABILITIES: EnvironmentCapabilities = {
     console: true,
@@ -77,45 +82,50 @@ export class LocalEnvironment implements Environment {
         // Ignore EPIPE if server process terminates before/during teardown stdin writes.
         serverProcess.stdin.on('error', () => { /* ignore */ });
 
-        await this._waitForServerStart(serverProcess);
+        await this._waitForDoneLine(serverProcess);
+        // Commands go over RCON, which gives a proper synchronous response per command,
+        // unlike the old stdin `/say <syncId>` trick.
+        await this._connectRcon(serverProcess);
         console.log(`${pc.green(pc.bold('Server started successfully'))}\n`);
-
-        // Connect to the local server's RCON for sending commands. RCON gives a proper
-        // synchronous response per command, unlike the old stdin `/say <syncId>` trick.
-        await this._connectRcon();
     }
 
     /**
-     * Connects to the local server via RCON.
+     * Connects to the local server via RCON and waits until it answers a command. That is what
+     * makes the server ready: it runs commands on its main thread, so an answer means it is
+     * past startup and ticking, which neither the "Done" line nor an open RCON port shows.
      */
-    private async _connectRcon(): Promise<void> {
+    private async _connectRcon(serverProcess: ChildProcessWithoutNullStreams): Promise<void> {
+        const rconPort = this.config.rconPort ?? 25575;
         const consoleInstance: ServerConsole = rconConsole({
             host: this.config.host ?? 'localhost',
-            port: this.config.rconPort ?? 25575,
+            port: rconPort,
             password: this.config.rconPassword ?? 'plugwright',
         });
 
-        // RCON may need a moment after the server logs "Done" — retry a few times.
-        const maxAttempts = 5;
-        let lastError: Error | null = null;
-        for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+        const deadline = Date.now() + READY_TIMEOUT_MS;
+        let lastError: Error;
+        do {
+            if (serverProcess.exitCode !== null || serverProcess.signalCode !== null) {
+                throw new Error(
+                    `Server exited with code ${serverProcess.exitCode ?? serverProcess.signalCode} before becoming ready`
+                );
+            }
             try {
-                if (await consoleInstance.probe()) {
-                    this._rconConsole = consoleInstance;
-                    console.log(pc.green(`[local] RCON connected (port ${this.config.rconPort ?? 25575})`));
-                    return;
-                }
+                await consoleInstance.execute('minecraft:list', Math.max(1, deadline - Date.now()));
+                this._rconConsole = consoleInstance;
+                console.log(pc.green(`[local] RCON connected (port ${rconPort})`));
+                return;
             } catch (error) {
                 lastError = error as Error;
             }
-            // Wait before retrying — RCON listener may start slightly after the game loop.
-            await new Promise(resolve => setTimeout(resolve, 1000));
-        }
+            await sleep(READY_RETRY_MS);
+        } while (Date.now() < deadline);
 
+        await consoleInstance.close?.();
         throw new Error(
-            `RCON failed to connect to the local server after ${maxAttempts} attempts. ` +
+            `The local server did not answer a command over RCON within ${READY_TIMEOUT_MS / 1000} seconds of starting. ` +
             'Make sure enable-rcon=true is set in server.properties (the Gradle plugin does ' +
-            `this automatically). ${lastError ? `(${lastError.message})` : ''}`
+            `this automatically). (${lastError.message})`
         );
     }
 
@@ -173,7 +183,7 @@ export class LocalEnvironment implements Environment {
         this.serverProcess = null;
     }
 
-    private _waitForServerStart(serverProcess: ChildProcessWithoutNullStreams): Promise<void> {
+    private _waitForDoneLine(serverProcess: ChildProcessWithoutNullStreams): Promise<void> {
         return new Promise((resolve, reject) => {
             const timeout = setTimeout(() => {
                 cleanup();
@@ -184,7 +194,7 @@ export class LocalEnvironment implements Environment {
                 const output = data.toString();
                 if (output.includes('Done (')) {
                     cleanup();
-                    setTimeout(resolve, 3000);
+                    resolve();
                 }
             };
 
