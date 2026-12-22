@@ -212,6 +212,10 @@ await server.execute(`give ${player.username} diamond 64`);
 
 Stops the server and starts it again, for testing what survives a restart. Every bot is disconnected first; call `player.rejoin()` to bring a player back. Only environments reporting the `restart` capability support it (`local` does), so mark such tests `{ requires: { restart: true } }`.
 
+<ParamField path="options.keepPlayers" type="boolean">
+  Leaves the bots connected until the server disconnects them, as players are on a real `/stop`: plugins are disabled while they are still online. Without it, plugins see every player leave before the stop. Either way the bots are gone afterwards, so call `player.rejoin()`. Default: `false`.
+</ParamField>
+
 <ParamField path="options.whileStopped" type="() => Promise<void>">
   Runs while the server is down, before it starts again: the place to edit its files.
 </ParamField>

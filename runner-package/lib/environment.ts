@@ -47,7 +47,7 @@ export interface Environment {
     teardown(): Promise<void>;
     /** Stops the server, awaits `whileStopped` (if given), then starts it again and reconnects
      *  the console. Only environments reporting `capabilities.restart` implement it. Bots are
-     *  disconnected by the caller first. */
+     *  disconnected by the caller first, unless the test asked to keep them connected. */
     restart?(whileStopped?: () => Promise<void>): Promise<void>;
     /** The server's own directory on this machine, when the environment owns one. */
     directory?(): string | null;
