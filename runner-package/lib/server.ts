@@ -38,15 +38,22 @@ export class ServerWrapper {
     /**
      * Stops the server and starts it again, for testing what survives a restart. Every bot is
      * disconnected first; call `player.rejoin()` afterwards to bring a player back.
+     *
+     * With `keepPlayers` the bots stay on until the server itself disconnects them, as players
+     * are on a real `/stop`: it disables its plugins first, so they see a stop with players
+     * online rather than players leaving. The bots are still gone afterwards and need `rejoin()`.
+     *
      * `whileStopped` runs while the server is down: the place to edit its files. Needs
      * `{ requires: { restart: true } }` (only `local` offers it).
      */
-    async restart(options: { whileStopped?: () => Promise<void> } = {}): Promise<void> {
+    async restart(options: { keepPlayers?: boolean; whileStopped?: () => Promise<void> } = {}): Promise<void> {
         const env = this.session.env;
         if (!env.capabilities.restart || !env.restart) {
             throw new Error(`Environment "${env.id}" cannot restart its server`);
         }
-        await Promise.all(this.session.bots.map(bot => this.session.disconnectBot(bot, bot.username ?? 'bot')));
+        if (!options.keepPlayers) {
+            await Promise.all(this.session.bots.map(bot => this.session.disconnectBot(bot, bot.username ?? 'bot')));
+        }
         await env.restart(options.whileStopped);
         this.session.refreshConsole();
     }
