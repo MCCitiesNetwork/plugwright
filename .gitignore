@@ -41,6 +41,7 @@ logs/
 # TypeScript
 *.tsbuildinfo
 dist/
+dist-test/
 
 # Test server runtime — plugwright writes it under <testsDir>/generated/<environment>
 generated/

@@ -44,6 +44,18 @@ export class RunnerMatchers<T = unknown> extends Matchers<T> {
         };
     }
 
+    /**
+     * Polls `condition` until the assertion is decided:
+     *
+     * - Plain: passes as soon as the condition is true, fails if it never is within the timeout.
+     * - Negated with a timeout: the condition must stay false for the whole of it. Fails as soon
+     *   as it is true, so something that turns up late is caught. A timeout of 0 looks once.
+     * - Negated without a timeout: passes as soon as the condition is false, which is usually at
+     *   once, and gives a true one the default timeout to clear. It says nothing about later.
+     *
+     * A matcher must pass `timeout` on as its caller gave it, `undefined` included: a default
+     * filled in on the way here reads as a request to watch for that long.
+     */
     protected async pollAssertion(
         condition: () => boolean,
         passMessage: () => string,
@@ -52,14 +64,21 @@ export class RunnerMatchers<T = unknown> extends Matchers<T> {
     ): Promise<void> {
         const { timeout = 5000, pollingRate = 50 } = options;
         const expected = !this.isNot;
+        const mustHold = this.isNot && options.timeout !== undefined;
         const deadline = Date.now() + timeout;
 
         // Deadline last, as in `poll`: the condition is checked once more after the final
         // wait, so a message that lands during it still counts.
         for (;;) {
-            if (condition() === expected) return;
-            if (Date.now() >= deadline) break;
-            await new Promise(resolve => setTimeout(resolve, pollingRate));
+            const asExpected = condition() === expected;
+            if (asExpected && !mustHold) return;
+            if (!asExpected && mustHold) break;
+            const remaining = deadline - Date.now();
+            if (remaining <= 0) {
+                if (mustHold) return;
+                break;
+            }
+            await sleep(Math.min(pollingRate, remaining));
         }
 
         throw new Error(this.isNot ? passMessage() : failMessage());
@@ -167,7 +186,7 @@ export class RunnerMatchers<T = unknown> extends Matchers<T> {
         expectedLore: string,
         options: { timeout?: number; pollingRate?: number } = {}
     ): Promise<void> {
-        const { timeout = 5000, pollingRate = 100 } = options;
+        const { timeout, pollingRate = 100 } = options;
         const locator = this.actual;
 
         await this.pollAssertion(
@@ -185,7 +204,7 @@ export class RunnerMatchers<T = unknown> extends Matchers<T> {
         z: number,
         options: { tolerance?: number; timeout?: number } = {}
     ): Promise<void> {
-        const { tolerance = 1, timeout = 5000 } = options;
+        const { tolerance = 1, timeout } = options;
         const player = this.actual;
         const pos = () => player.bot.entity.position;
 

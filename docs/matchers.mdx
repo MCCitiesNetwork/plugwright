@@ -24,8 +24,8 @@ const marker = player.getMessageBufferIndex();
 player.chat('/action');
 await expect(player).toHaveReceivedMessage('Success', { since: marker });
 
-// Negation
-await expect(player).not.toHaveReceivedMessage('Error');
+// Negation: watches for the whole second, and fails as soon as the message arrives
+await expect(player).not.toHaveReceivedMessage('Error', { timeout: 1000 });
 ```
 
 <Tip>
@@ -42,10 +42,11 @@ await expect(player).not.toHaveReceivedMessage('Error');
 - `message` (string | RegExp) - Text or pattern to search for
 - `options.strict` (boolean) - Require exact match (default: false)
 - `options.since` (number) - Buffer index to search from (e.g. `server.startIndex` or from `player.getMessageBufferIndex()`)
-- `options.timeout` (number) - Max wait time in ms
+- `options.timeout` (number) - Max wait time in ms (default: 5000). With `.not`, how long the message must stay away: see [Negation](#negation)
+- `options.pollingRate` (number) - Check interval in ms (default: 50)
 
 
-### `toContainItem(itemName)`
+### `toContainItem(itemName, options?)`
 
 Waits for the player's inventory to contain an item with the specified name.
 
@@ -54,13 +55,15 @@ await expect(player).toContainItem('diamond');
 await expect(player).toContainItem('wooden_sword');
 
 // Negation
-await expect(player).not.toContainItem('bedrock');
+await expect(player).not.toContainItem('bedrock');                    // is gone, or goes within 5 seconds
+await expect(player).not.toContainItem('bedrock', { timeout: 1000 }); // never appears within a second
 ```
 
 **Parameters:**
 - `itemName` (string) - Minecraft item name (e.g., 'diamond', 'stone_sword')
-
-**Timeout:** 5 seconds
+- `options.count` (number) - Least total amount of the item
+- `options.timeout` (number) - Max wait time in ms (default: 5000). With `.not`, see [Negation](#negation)
+- `options.pollingRate` (number) - Check interval in ms (default: 50)
 
 ### `toHaveLore(text, options?)`
 
@@ -77,7 +80,7 @@ await expect(item).not.toHaveLore('error');
 
 **Parameters:**
 - `text` (string) - Text that should appear in lore
-- `options.timeout` (number) - Max wait time in ms (default: 5000)
+- `options.timeout` (number) - Max wait time in ms (default: 5000). With `.not`, see [Negation](#negation)
 - `options.pollingRate` (number) - Check interval in ms (default: 100)
 
 ## Basic Equality
@@ -284,10 +287,42 @@ expect([1, 2, 3]).not.toContain(4);
 expect({ name: 'test' }).not.toHaveProperty('age');
 expect(() => 'success').not.toThrow();
 
-// Async matchers
-await expect(player).not.toHaveReceivedMessage('Error');
-await expect(player).not.toContainItem('bedrock');
 ```
+
+### Negating the Minecraft matchers
+
+`toHaveReceivedMessage`, `toContainItem`, `toHaveLore`, `toBeNear` and `toBeNearXZ` poll, so with `.not` the `timeout` decides what is asserted:
+
+| Call | Passes | Fails |
+|---|---|---|
+| `.not` with `{ timeout: ms }` | after the whole of `ms`, if the condition was never true | as soon as the condition is true |
+| `.not` with `{ timeout: 0 }` | at once, if the condition is false now | at once, if it is true now |
+| `.not` without a timeout | as soon as the condition is false, usually at once | if it is still true after 5 seconds |
+
+```javascript
+// Nothing may arrive in the next second. Always takes a second to pass.
+await expect(player).not.toHaveReceivedMessage('Error', { timeout: 1000 });
+
+// The item was just taken away: wait for the inventory to catch up.
+await expect(player).not.toContainItem('diamond');
+```
+
+<Warning>
+Without a timeout, `.not.toHaveReceivedMessage(...)` only looks at what has arrived already. A message that arrives a moment later goes unseen, so give a timeout whenever the server still has time to send it. The default does not wait because every such assertion would then add 5 seconds to a passing suite.
+</Warning>
+
+<Note>
+**Changed in 3.1.0:** `.not` with an explicit timeout used to pass as soon as the condition was false, and gave a true one that long to clear. It now fails at once if the condition is true. To wait for something to go away, leave the timeout out (up to 5 seconds), or use `expect.poll` for a different limit:
+
+```javascript
+await expect.poll(
+  () => player.bot.inventory.items().some(item => item.name === 'diamond'),
+  { timeout: 10000 },
+).toBe(false);
+```
+</Note>
+
+`expect.poll(fn).not` is different: it always passes on the first value that satisfies the negated matcher, whatever its timeout. To assert that something stays true, use `waitForStable`.
 
 ## Tips
 
@@ -295,7 +330,7 @@ await expect(player).not.toContainItem('bedrock');
 2. **Async matchers must be awaited:** `toHaveReceivedMessage`, `toContainItem`, `toHaveLore`, `toThrowAsync`
 3. **Use the most specific matcher** for your use case — it produces clearer failure messages
 4. **All matchers support `.not`** for negation
-5. **Minecraft matchers have a 5-second default timeout**
+5. **Minecraft matchers have a 5-second default timeout**; with `.not`, give one explicitly to prove that something does not happen
 
 ## Error Messages
 

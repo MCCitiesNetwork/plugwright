@@ -5,7 +5,7 @@ test('Cross-bot message separation', async ({ player, createPlayer }) => {
 
     player.chat('/help');
 
-    await expect(friend).not.toHaveReceivedMessage(/help|Available commands/i);
+    await expect(friend).not.toHaveReceivedMessage(/help|Available commands/i, { timeout: 1000 });
 });
 
 test('Rejoin clears message history', async ({ player }) => {

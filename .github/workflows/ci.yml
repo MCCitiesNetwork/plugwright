@@ -55,6 +55,8 @@ jobs:
         run: |
           npm run install:packages
           npm run build:packages
+      - name: Unit-test the runner
+        run: npm run test:packages
       - uses: drownek/plugwright-action@v1
         with:
           java-version: ${{ inputs.java_version || '21' }}
