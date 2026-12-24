@@ -311,6 +311,17 @@ await expect(player).not.toContainItem('diamond');
 Without a timeout, `.not.toHaveReceivedMessage(...)` only looks at what has arrived already. A message that arrives a moment later goes unseen, so give a timeout whenever the server still has time to send it. The default does not wait because every such assertion would then add 5 seconds to a passing suite.
 </Warning>
 
+<Note>
+**Changed in 3.1.0:** `.not` with an explicit timeout used to pass as soon as the condition was false, and gave a true one that long to clear. It now fails at once if the condition is true. To wait for something to go away, leave the timeout out (up to 5 seconds), or use `expect.poll` for a different limit:
+
+```javascript
+await expect.poll(
+  () => player.bot.inventory.items().some(item => item.name === 'diamond'),
+  { timeout: 10000 },
+).toBe(false);
+```
+</Note>
+
 `expect.poll(fn).not` is different: it always passes on the first value that satisfies the negated matcher, whatever its timeout. To assert that something stays true, use `waitForStable`.
 
 ## Tips

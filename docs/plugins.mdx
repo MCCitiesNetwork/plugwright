@@ -125,6 +125,8 @@ matchers: {
 }
 ```
 
+If your matcher takes a `timeout`, pass it to `pollAssertion` as the caller gave it, `undefined` included, in the options after the two messages. With `.not`, an explicit timeout means "watch for this long", so a default filled in by your matcher makes every passing `.not` wait for all of it. See [Negating the Minecraft matchers](/matchers#negating-the-minecraft-matchers).
+
 Anything that reads the server log has to check the console output level first, because a console that only answers its own commands leaves that buffer empty. See [External Servers](/external-servers).
 
 ## Versioning
